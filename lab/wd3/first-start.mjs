@@ -316,13 +316,64 @@ const update = async () => {
     await sleep(1500)
   }
 }
+/** Which file stopped matching its record, and when. */
+const identity = async () => {
+  const id = (f) => {
+    try {
+      const x = fs.statSync(f, { bigint: true })
+      return `${x.ino}-${x.size}-${x.mtimeNs}-${x.ctimeNs}`
+    } catch (e) {
+      return e.code
+    }
+  }
+  const saved = join(LAB, 'runtime.saved')
+  fs.copyFileSync(RUNTIME, saved)
+  const exits = join(LAB, 'exits.exe')
+  L.ps(`Add-Type -TypeDefinition 'public class P { public static int Main() { return 3; } }' -OutputAssembly '${exits}' -OutputType ConsoleApplication`)
+  for (const [name, file] of [['exits', exits], ['good', null], ['exits', exits], ['good, new file', saved], ['exits', exits], ['good, new file', saved]]) {
+    const o = new Orca(newProfile('bun'))
+    const show = (when) => {
+      const [f, installed, copied] = fs.existsSync(record(o)) ? fs.readFileSync(record(o), 'utf8').split('\n') : []
+      say('ID', name, when, j({ record: !!f, installedSame: id(RUNTIME) === installed, copySame: f && id(join(versionDir(o), 'bun-aot', f)) === copied, installed, now: id(RUNTIME), copied, copyNow: f && id(join(versionDir(o), 'bun-aot', f)) }), j(markers(o)))
+    }
+    await check(`${name} traced`, async () => {
+      if (file) {
+        fs.rmSync(RUNTIME)
+        fs.copyFileSync(file, RUNTIME)
+      }
+      show('at first')
+      await go(o, 'node')
+      await ready(o)
+      show('copy ready')
+      await sleep(5000)
+      show('5 s later')
+      kill(o.daemon().pid, true)
+      await sleep(3000)
+      show('daemon killed')
+      say('LOG', j(lines(o), 3000))
+      await o.quit()
+      show('app quit')
+      for (let i = 0; i < 3; i++) {
+        o.log = ''
+        await o.open()
+        await o.create(undefined, 120000)
+        show(`start ${i}`)
+        say('KIND', name, i, o.daemon().kind, j(lines(o), 3000))
+        await stop(o)
+      }
+    })
+    o.destroy()
+    await sleep(1500)
+    fs.copyFileSync(saved, RUNTIME)
+  }
+}
 const w = await L.watcher(which)
 if (which !== 'update') {
   const r = L.install(process.env.SETUP_FIX)
   need(r.exit === 0 && r.version === VERSION, j(r))
   say('installed', j(r), 'runtime bytes', fs.statSync(RUNTIME).size)
 }
-await check(`${which} ran to its end`, () => ({ speed, faults, update })[which]())
+await check(`${which} ran to its end`, () => ({ speed, faults, update, identity })[which]())
 await check('no visible window', () => {
   const shown = w.events().filter((e) => e.visible && e.w > 0 && e.h > 0 && /orca|ConsoleWindowClass|CASCADIA/i.test(`${e.class} ${e.chain}`))
   need(!shown.length, j(shown.slice(0, 6), 3000))
