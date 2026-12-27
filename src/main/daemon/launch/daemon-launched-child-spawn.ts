@@ -188,7 +188,7 @@ function resolveEffectiveDesktopAotDaemonRuntime(options: DaemonAotRuntimeOption
     if (resolveOrcaInternalChildName(options.forkEntryPath) === 'daemon-entry') {
       setBunAotHelperSwitch(
         resolveTerminalDaemonJitRuntimePath(options.forkEntryPath) ? 'jit_daemon' : 'daemon',
-        'no_binary'
+        'copy_not_ready'
       )
     }
     return null
