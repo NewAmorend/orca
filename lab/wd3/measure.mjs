@@ -1,7 +1,11 @@
 // LAB ONLY. node run.mjs <case...>; SETUP_NEW / SETUP_OLD are the published installers.
+import * as fs from 'node:fs'
 import * as L from './lib.mjs'
 import { SHELLS, ARMS, FLOOD, flood, ensureNew, expectKind } from './common.mjs'
 const { say, check, need, until, sleep, j, procs, kill, Orca, newProfile, stat } = L
+// About 3 MB/s for two minutes: an unpaced flood took the CI machine down on both tries.
+const PACED = 'C:\\wd3\\paced.js'
+fs.writeFileSync(PACED, "const l=(Array(700).fill('\\x1b[32m'+'abcdefghij'.repeat(8)+'\\x1b[0m').join('\\r\\n')+'\\r\\n');const e=Date.now()+120000;setInterval(()=>{if(Date.now()>e)process.exit();if(process.stdout.writableLength<1e6)process.stdout.write(l)},20)")
 export const measures = {
   async start() {
     ensureNew()
@@ -49,13 +53,13 @@ export const measures = {
         try {
           await o.open()
           for (const shell of ['cmd.exe', 'powershell.exe']) {
-            for (const busy of [false, true]) {
+            for (const busy of [process.env.FLOOD === '1']) {
               const t = await o.create(shell)
               expectKind(o, arm)
               let noisy
               if (busy) {
                 noisy = await o.create('cmd.exe')
-                await noisy.send(`for /l %i in (1,1,1000) do @type ${FLOOD}`)
+                await noisy.send(`node ${PACED}`)
                 await sleep(1500)
               }
               let got = 0
@@ -86,6 +90,7 @@ export const measures = {
                   await sleep(150)
                 }
               }
+              say('SO FAR', key, j(stat(out[key] ?? [0])))
               if (lost) {
                 say('LOST', key, lost)
               }

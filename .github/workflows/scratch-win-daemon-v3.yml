@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: scratch-win-daemon-v3-d
+  group: scratch-win-daemon-v3-e
   cancel-in-progress: true
 env:
   ORCA_BACKGROUND_LAUNCH: '1'
@@ -13,17 +13,15 @@ env:
   DO_NOT_TRACK: '1'
 jobs:
   run:
-    name: ${{ matrix.os }} ${{ matrix.cases }}
+    name: ${{ matrix.os }} ${{ matrix.cases }} flood ${{ matrix.flood }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2025, cases: update }
-          - { os: windows-2025, cases: typing }
-          - { os: windows-2022, cases: typing }
-          - { os: windows-2025, cases: freeze }
+          - { os: windows-2025, cases: typing, flood: '0' }
+          - { os: windows-2025, cases: typing, flood: '1' }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -60,11 +58,13 @@ jobs:
       - name: Test
         shell: bash
         working-directory: C:\wd3\tool
+        env:
+          FLOOD: ${{ matrix.flood }}
         run: node run.mjs ${{ matrix.cases }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.os }}-${{ matrix.cases }}
+          name: ${{ matrix.os }}-${{ matrix.cases }}-${{ matrix.flood }}
           path: |
             C:\wd3\*.jsonl
             C:\wd3\*.png
