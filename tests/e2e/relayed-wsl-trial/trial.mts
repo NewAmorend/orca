@@ -132,6 +132,9 @@ async function calm() {
   await until('pane', async () => (await panes(await activeTab()))[0]?.ptyId, 40_000).catch(
     () => {}
   )
+  await focus()
+  await page.keyboard.press('Control+C')
+  await sleep(500)
   await atPrompt(15_000).catch(async () => {
     log('calm: pane has no prompt, new tab')
     await newTab()
@@ -172,6 +175,11 @@ async function idleStop() {
   )
   return Math.round((Date.now() - t) / 1000)
 }
+const tabCount = () =>
+  page.evaluate(
+    (w) => ((window as Loose).__store.getState().tabsByWorktree[w] ?? []).length as number,
+    work
+  )
 /** The host did not come by the person's act: its owner starts it, the pane must come back and take keys. */
 async function finish(r: Rec, started: boolean) {
   let owner: Loose = null
@@ -186,17 +194,25 @@ async function finish(r: Rec, started: boolean) {
       await sleep(4000)
     }
   }
-  const up = await r.up(45_000).then(
-    () => true,
-    () => false
-  )
+  const cameUp = (ms: number) =>
+    r.up(ms).then(
+      () => true,
+      () => false
+    )
+  let up = await cameUp(45_000),
+    refused: Loose
+  if (!up && (await reconnect().isVisible())) {
+    refused = await seen()
+    await reconnect().click({ timeout: 5000 })
+    up = await cameUp(45_000)
+  }
   if (!up) {
-    return { owner, recorder: 'no new shell came up', seen: await seen() }
+    return { owner, refused, recorder: 'no new shell came up', seen: await seen() }
   }
   await r.keys(next(8))
   const v = await r.verdict()
   await r.stop()
-  return { owner, verdict: v }
+  return { owner, refused, tabs: await tabCount(), verdict: v }
 }
 const STEPS: Record<string, () => Promise<Loose>> = {
   async type() {
