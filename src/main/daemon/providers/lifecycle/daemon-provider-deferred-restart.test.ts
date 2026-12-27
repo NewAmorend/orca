@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
 import type { IPtyProvider } from '../../../providers/pty/provider-contract'
 import { getLocalPtyProvider, setLocalPtyProvider } from '../../../providers/pty/registry'
+import { createDaemonRestartHandler } from '../../../ipc/pty/ipc/daemon-restart-confirmation'
 import { listLocalProcessesForExitProofFromRuntimeController } from '../../../ipc/pty/runtime/inventory-operations'
 import { planLegacyWorkerTerminalRecovery } from '../../../runtime/orchestration/terminal-authority/release/orchestration-legacy-worker-terminal-recovery'
 import { WorkerTerminalProcessExitProof } from '../../../runtime/orchestration/terminal-authority/release/worker-terminal-process-exit-proof'
@@ -309,6 +310,55 @@ it('requires confirmation when a restart joins startup after a live session impo
       adopted: result.adopted
     })
   } finally {
+    launch.mockRestore()
+    await shutdownDaemon()
+    setLocalPtyProvider(fallback)
+    await Promise.all(servers.map((server) => server.shutdown()))
+  }
+})
+
+it('answers a restart asked for during the startup launch once that launch ended', async () => {
+  const fallback = getLocalPtyProvider()
+  const servers: DaemonServer[] = []
+  const reached = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  const launch = vi
+    .spyOn(launcher, 'createOutOfProcessLauncher')
+    .mockImplementation((dir) => async ({ socketPath, tokenPath, pidPath, launchNonce }) => {
+      reached.resolve()
+      await gate.promise
+      const server = new DaemonServer({
+        socketPath,
+        tokenPath,
+        pidPath,
+        launchNonce,
+        hostTerminalLedgerDir: join(dir, 'terminals'),
+        spawnSubprocess: () => createRecordingMockSubprocess(),
+        ptySpawnHealthCheck: async () => {}
+      })
+      servers.push(server)
+      await server.start()
+      return { launchNonce, inheritedSessions: true, shutdown: () => server.shutdown() }
+    })
+  const failed = { success: false, reason: 'failed' }
+  using _errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    await expect(createDaemonRestartHandler(async () => {})(null)).resolves.toEqual(failed)
+
+    const startup = initDaemonPtyProvider()
+    await reached.promise
+    const settled = Promise.withResolvers<void>()
+    const restart = createDaemonRestartHandler(() => settled.promise)
+    const first = restart(null)
+    gate.resolve()
+    await startup
+    const second = restart(null)
+    settled.resolve()
+    const answer = await first
+    expect(answer).toMatchObject({ reason: 'confirmation-required' })
+    expect(await second).toBe(answer)
+  } finally {
+    gate.resolve()
     launch.mockRestore()
     await shutdownDaemon()
     setLocalPtyProvider(fallback)
