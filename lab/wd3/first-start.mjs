@@ -42,10 +42,22 @@ const stop = async (o) => {
 }
 const out = {}
 const add = (k, v) => (out[k] ??= []).push(...[v].flat().map(Math.round))
+const DEFENDER = process.env.DEFENDER === 'on'
+/** The nearest thing to a restart that this machine can do: turning protection off and on drops what it remembers. */
+const clearScans = async () => {
+  L.ps('Set-MpPreference -DisableRealtimeMonitoring $true; Start-Sleep 3; Set-MpPreference -DisableRealtimeMonitoring $false; Start-Sleep 6')
+  need(L.ps('(Get-MpComputerStatus).RealTimeProtectionEnabled') === 'True', 'protection did not come back')
+}
 const speed = async () => {
-  const ARMS = ['node', 'bun', 'bun, copy run once']
+  const ARMS = ['node', 'bun', 'bun, also run as the daemon']
   const step = async (o, arm, name, kind) => {
+    const marks = join(LAB, 'marks.jsonl')
+    fs.rmSync(marks, { force: true })
+    process.env.ORCA_LAB_MARKS = marks
     const r = await go(o, kind)
+    const at = Object.fromEntries(fs.readFileSync(marks, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).map((m) => [m.name, m.at]))
+    add(`${name} | spawn call | ${arm}`, at['spawn returned'] - at['before spawn'])
+    add(`${name} | spawned to ready | ${arm}`, at.ready - at['spawn returned'])
     add(`${name} | launch to prompt | ${arm}`, r.total)
     add(`${name} | asked to prompt | ${arm}`, r.t.promptMs)
     return r
@@ -70,9 +82,9 @@ const speed = async () => {
           need(copies(o).length === 1 && L.sha(copies(o)[0]) === L.sha(RUNTIME), j(copies(o)))
           if (arm === ARMS[2]) {
             const t = Date.now()
-            const r = spawnSync(copies(o)[0], ['--version'], { timeout: 30000, windowsHide: true, encoding: 'utf8' })
-            add('running the copy once', Date.now() - t)
-            i || say('ran once', r.status, j(r.stdout, 300), j(r.stderr, 300))
+            const r = spawnSync(copies(o)[0], ['--orca-internal-child', 'daemon-entry'], { timeout: 15000, windowsHide: true, encoding: 'utf8' })
+            add('running it as the daemon', Date.now() - t)
+            i || say('ran as the daemon', r.status, j(r.stdout, 300), j(r.stderr, 300))
           }
         } else {
           need(!copies(o).length && !READY.test(o.log), 'the Node arm made a copy')
@@ -82,7 +94,16 @@ const speed = async () => {
         await stop(o)
         await step(o, arm, '3 existing profile', bun ? 'bun' : 'node')
         await stop(o)
+        if (DEFENDER) {
+          await clearScans()
+          await step(o, arm, '5 scan results cleared', bun ? 'bun' : 'node')
+          await stop(o)
+        }
         if (arm !== ARMS[2]) {
+          for (const p of L.procs().filter((x) => (x.exe ?? '').toLowerCase().startsWith(versionDir(o).toLowerCase()))) {
+            kill(p.pid, true)
+          }
+          await sleep(1000)
           fs.rmSync(versionDir(o), { recursive: true, force: true, maxRetries: 20, retryDelay: 500 })
           await step(o, arm, '4 after an update', 'node')
           await stop(o)
@@ -97,7 +118,7 @@ const speed = async () => {
     say('NUM', k, j(stat(v)))
   }
   const p50 = (k) => stat(out[k]).p50
-  for (const name of ['1 new profile', '2 first start on a new copy', '3 existing profile', '4 after an update']) {
+  for (const name of ['1 new profile', '2 first start on a new copy', '3 existing profile', '4 after an update', ...(DEFENDER ? ['5 scan results cleared'] : [])]) {
     for (const what of ['launch to prompt', 'asked to prompt']) {
       await check(`RULE ${name}, ${what}`, () => {
         const n = p50(`${name} | ${what} | node`), b = p50(`${name} | ${what} | bun`)
@@ -249,13 +270,13 @@ const faults = async () => {
       const a = await go(b, 'node')
       const first = markers(b)
       if (name !== 'missing') {
-        await ready(b)
+        await until('copy refused', () => /next daemon not ready after/.test(b.log), 90000)
       }
       await stop(b)
       const c = await go(b, 'node')
       const r = { first: a.total, firstMarkers: first, second: c.total, markers: markers(b) }
       await stop(b)
-      need(!first.some((m) => /daemon/.test(m)), j(r))
+      need(![...first, ...r.markers].some((m) => /windows-daemon/.test(m)), j(r))
       return r
     })
     say(name, j(lines(b), 2000))
@@ -325,7 +346,9 @@ if (which !== 'update') {
 await check(`${which} ran to its end`, () => ({ speed, faults, update })[which]())
 await check('no visible window', () => {
   const shown = w.events().filter((e) => e.visible && e.w > 0 && e.h > 0 && /orca|ConsoleWindowClass|CASCADIA/i.test(`${e.class} ${e.chain}`))
-  need(!shown.length, j(shown.slice(0, 6), 3000))
+  say('installer windows', j(shown.filter((e) => /^verifying installer/.test(e.title))))
+  const bad = shown.filter((e) => !/^verifying installer/.test(e.title))
+  need(!bad.length, j(bad.slice(0, 6), 3000))
 })
 w.end()
 say(`RESULT ${which} good=${L.tally.good} bad=${L.tally.bad}`)

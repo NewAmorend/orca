@@ -11,3 +11,8 @@ faults: with the copy missing, truncated, changed inside with the same size and 
 update: from published 1.4.324 on Bun and on Node with live terminals: same shells answer, no failure marker, the
   next daemon is Bun.
 No visible window in any job.
+
+Second round, also written before its results. The first round missed the rule in 'first start on a new copy'
+with Defender on. The app now runs the new copy once in the background before it records it. The rule is
+unchanged. Added: with Defender on, '5 scan results cleared' (stands in for a restart) must meet the same rule.
+A broken installed file is now never started as a daemon: Node each time and no daemon failure marker.

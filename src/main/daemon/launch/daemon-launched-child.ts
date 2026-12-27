@@ -1,3 +1,4 @@
+import { labMark } from '../../../shared/lab/lab-mark'
 import { DaemonEndpointOwnershipError } from './daemon-endpoint-adoption'
 import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -172,7 +173,9 @@ async function launchDaemonChildAttempt(
   const { pidPath, launchNonce } = options
   const bunRole = daemonBunAotRole(options)
   const healthProbe = startDaemonHealthProbe(options, bunRole)
+  labMark('before spawn')
   const child = spawnDaemonChildProcess(options, useDurableScope)
+  labMark('spawn returned')
 
   // Bound startup stderr while retaining the crash tail.
   let startupStderr = ''
@@ -260,6 +263,7 @@ async function launchDaemonChildAttempt(
           void fail(new Error('Daemon readiness identity is incomplete'))
           return
         }
+        labMark('ready')
         launchedIdentity = { ...readyIdentity, launchNonce }
         settled = true
         cleanupStartupListeners()

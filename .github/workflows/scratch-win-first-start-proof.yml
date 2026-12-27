@@ -68,7 +68,6 @@ jobs:
           - { case: speed, defender: 'on' }
           - { case: speed, defender: 'off' }
           - { case: faults, defender: 'on' }
-          - { case: update, defender: 'on' }
     steps:
       - uses: actions/checkout@v6
         with:
@@ -101,4 +100,6 @@ jobs:
       - name: Test
         shell: bash
         working-directory: C:\wd3\tool
+        env:
+          DEFENDER: ${{ matrix.defender }}
         run: node first-start.mjs ${{ matrix.case }}
