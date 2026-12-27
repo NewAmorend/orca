@@ -1,12 +1,18 @@
 name: Windows WSL terminal E2E
 
-# TEMPORARY throwaway branch: probe for relayed WSL trial. Never merge.
+# TEMPORARY throwaway branch: a WSL 2 host reached through a paired computer, base against PR #86355. Never merge.
 on:
   workflow_dispatch:
     inputs:
-      mode:
+      runs:
+        description: JSON list of version, group, only
         type: string
-        default: probe
+      times:
+        type: string
+        default: '3'
+      quiet:
+        type: string
+        default: '130000'
 
 permissions:
   contents: read
@@ -16,42 +22,94 @@ cache-mode: read
 concurrency:
   group: clean-trial-relayed-wsl-${{ github.run_id }}
 
+env:
+  ORCA_BACKGROUND_LAUNCH: '1'
+
 jobs:
-  probe:
-    if: inputs.mode == 'probe'
+  template:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-node-dependencies
+      - name: Build the Linux server the PC installs in the distro
+        run: |
+          set -ex
+          docker build -q -t trial-builder -f tests/e2e/relayed-wsl-trial/builder.Dockerfile tests/e2e/relayed-wsl-trial
+          pnpm --dir mobile install --frozen-lockfile
+          pnpm build:packages
+          pnpm exec electron-vite build --mode e2e
+          pnpm build:web-from-renderer
+          pnpm build:mobile-web
+          docker run --rm -u "$(id -u)" -e HOME=/tmp -v "$PWD:$PWD" -v "$(pnpm store path):$(pnpm store path)" -w "$PWD" trial-builder node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON config/scripts/orcad-distribution/prebuilds/build-orcad-prebuilds.mjs
+          pnpm build:orcad
+          pnpm build:orcad-template --targets linux-x64-glibc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: trial-orcad-template
+          path: out/orcad-template/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  trial:
+    needs: template
+    name: ${{ matrix.run.version }} ${{ matrix.run.group }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+        run: ${{ fromJSON(inputs.runs) }}
+    runs-on: windows-2022
+    timeout-minutes: 170
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
     steps:
-      - name: WSL 2 probe
+      - shell: bash
+        run: git config --global checkout.workers 0; git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: WSL 2 with Ubuntu
         shell: pwsh
-        env:
-          WSL_UTF8: '1'
+        run: ./tests/e2e/relayed-wsl-trial/setup-wsl2.ps1
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: electron
+      - uses: actions/download-artifact@v8
+        with:
+          name: trial-orcad-template
+          path: ${{ runner.temp }}/orcad-template
+      - name: Build base, then the PR's renderer
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Continue'
-          $PSNativeCommandUseErrorActionPreference = $false
-          Get-CimInstance Win32_ComputerSystem | Format-List Model,HypervisorPresent,NumberOfLogicalProcessors,TotalPhysicalMemory
-          Get-CimInstance Win32_Processor | Format-List Name,VirtualizationFirmwareEnabled,VMMonitorModeExtensions,SecondLevelAddressTranslationExtensions
-          Get-WindowsOptionalFeature -Online | Where-Object FeatureName -match 'Subsystem-Linux|VirtualMachinePlatform|Hyper-V$' | Format-Table FeatureName,State
-          Write-Host '--- before'; wsl.exe --version; wsl.exe --status; wsl.exe -l -v
-          $rootfs = Join-Path $env:RUNNER_TEMP 'noble.tar.gz'
-          Invoke-WebRequest 'https://releases.ubuntu.com/24.04.4/ubuntu-24.04.4-wsl-amd64.wsl' -OutFile $rootfs
-          (Get-FileHash $rootfs -Algorithm SHA256).Hash
-          Write-Host '--- import v2 as is'
-          wsl.exe --import U2 (Join-Path $env:RUNNER_TEMP 'u2') $rootfs --version 2; Write-Host "exit $LASTEXITCODE"
-          wsl.exe -d U2 -u root --exec /usr/bin/uname -a; Write-Host "exit $LASTEXITCODE"
-          Write-Host '--- update'
-          wsl.exe --update --web-download; Write-Host "exit $LASTEXITCODE"
-          wsl.exe --version; wsl.exe --status
-          wsl.exe --unregister U2
-          wsl.exe --import U2 (Join-Path $env:RUNNER_TEMP 'u2b') $rootfs --version 2; Write-Host "exit $LASTEXITCODE"
-          $t = [Diagnostics.Stopwatch]::StartNew()
-          wsl.exe -d U2 -u root --exec /usr/bin/uname -a; Write-Host "exit $LASTEXITCODE after $($t.Elapsed)"
-          wsl.exe -l -v
-          wsl.exe --terminate U2; wsl.exe -l -v
-          wsl.exe -d U2 -u root --exec /usr/bin/getent hosts github.com; Write-Host "dns exit $LASTEXITCODE"
-          wsl.exe -l -v
-          exit 0
+          set -ex
+          pnpm run build:wsl-guest
+          VITE_EXPOSE_STORE=true pnpm exec electron-vite build --mode e2e
+          rm -rf out/orcad-template; cp -r "$RUNNER_TEMP/orcad-template" out/orcad-template
+          node tests/e2e/relayed-wsl-trial/clients.mjs .
+      - name: Trial
+        shell: bash
+        env:
+          TRIAL_VERSION: ${{ matrix.run.version }}
+          TRIAL_ONLY: ${{ matrix.run.only }}
+          TRIAL_TIMES: ${{ inputs.times }}
+          TRIAL_QUIET: ${{ inputs.quiet }}
+          TRIAL_IDLE_MS: '60000'
+        run: |
+          export TRIAL_DATA="$(cygpath -m "$RUNNER_TEMP")/trial" TRIAL_PC="$(cygpath -m "$PWD")"; export TRIAL_CLIENT="$(cygpath -m "$PWD/..")/client-$TRIAL_VERSION"
+          mkdir -p "$TRIAL_DATA"; pnpm exec tsx tests/e2e/relayed-wsl-trial/trial.mts
+      - name: Gather evidence
+        if: always()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/trial" && mkdir -p ../evidence && cp -r *.log *.json shots ../evidence/ || true
+          export WSL_UTF8=1; wsl.exe -l -v | tr -d '\r\0' | tee ../evidence/wsl-list-end.txt
+          MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu --exec bash -c 'cd ~; tar czf - rec .orca/*.log .orca/logs .orca/*/logs 2>/dev/null' > ../evidence/guest.tgz || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: trial-${{ matrix.run.version }}-${{ matrix.run.group }}
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 3
