@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import { join, resolve } from 'node:path'
 import * as L from './lib.mjs'
-const { say, check, need, sleep, until, j, Orca, newProfile, stat, LAB, kill, RUNTIME } = L
+const { say, check, need, sleep, until, j, Orca, newProfile, stat, LAB, kill, RUNTIME, procs } = L
 const VERSION = '1.4.325'
 const which = process.argv[2]
 const versionDir = (o, v = VERSION) =>
@@ -48,6 +48,15 @@ const clearScans = async () => {
   L.ps('Set-MpPreference -DisableRealtimeMonitoring $true; Start-Sleep 3; Set-MpPreference -DisableRealtimeMonitoring $false; Start-Sleep 6')
   need(L.ps('(Get-MpComputerStatus).RealTimeProtectionEnabled') === 'True', 'protection did not come back')
 }
+/** Terminal hosts outlive the daemon, and a running program's folder cannot be deleted. */
+const clearVersion = (o) =>
+  until('version folder deleted', () => {
+    for (const p of L.procs().filter((x) => (x.exe ?? '').toLowerCase().startsWith(versionDir(o).toLowerCase()))) {
+      kill(p.pid, true)
+    }
+    fs.rmSync(versionDir(o), { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
+    return !fs.existsSync(versionDir(o))
+  }, 60000, 500)
 const speed = async () => {
   const ARMS = ['node', 'bun', 'bun, also run as the daemon']
   const step = async (o, arm, name, kind) => {
@@ -100,11 +109,7 @@ const speed = async () => {
           await stop(o)
         }
         if (arm !== ARMS[2]) {
-          for (const p of L.procs().filter((x) => (x.exe ?? '').toLowerCase().startsWith(versionDir(o).toLowerCase()))) {
-            kill(p.pid, true)
-          }
-          await sleep(1000)
-          fs.rmSync(versionDir(o), { recursive: true, force: true, maxRetries: 20, retryDelay: 500 })
+          await clearVersion(o)
           await step(o, arm, '4 after an update', 'node')
           await stop(o)
         }
@@ -256,33 +261,146 @@ const faults = async () => {
     L.ps(`Add-Type -TypeDefinition 'public class P { public static int Main() { ${body} } }' -OutputAssembly '${exe}' -OutputType ConsoleApplication`)
     return exe
   }
+  const eicar = ['X5O!P%@AP[4', '\\PZX54(P^)7CC)7}$', 'EICAR-STANDARD-', 'ANTIVIRUS-TEST-FILE!$H+H*'].join('')
   const bad = {
     missing: () => {},
     truncated: () => fs.writeFileSync(RUNTIME, fs.readFileSync(saved).subarray(0, 9_000_000)),
     'exits at once': () => fs.copyFileSync(build('exits', 'return 3;'), RUNTIME),
-    hangs: () => fs.copyFileSync(build('hangs', 'System.Threading.Thread.Sleep(600000); return 0;'), RUNTIME)
+    hangs: () => fs.copyFileSync(build('hangs', 'System.Threading.Thread.Sleep(600000); return 0;'), RUNTIME),
+    'copy disappears during its trial run': () =>
+      fs.copyFileSync(build('moves', 'var p = System.Reflection.Assembly.GetExecutingAssembly().Location; if (p.Contains("daemon-host-profiles")) System.IO.File.Move(p, p + ".gone"); return 0;'), RUNTIME),
+    'good, but Windows refuses to run the copy': (b) => {
+      fs.copyFileSync(saved, RUNTIME)
+      const d = join(versionDir(b), 'bun-aot')
+      fs.mkdirSync(d, { recursive: true })
+      const r = spawnSync('icacls', [d, '/deny', `${process.env.USERNAME}:(OI)(CI)(X)`], { encoding: 'utf8' })
+      need(r.status === 0, j(r.stdout + r.stderr))
+    },
+    'Defender takes the copy': () => {
+      L.ps(`Add-MpPreference -ExclusionPath '${L.APP}'; Start-Sleep 5`)
+      fs.writeFileSync(RUNTIME, eicar)
+    }
   }
+  const running = () => procs().filter((p) => /daemon-host-profiles.*\\bun-aot\\orca-runtime-/i.test(p.exe ?? '')).map((p) => [p.pid, p.cmd])
+  const switches = () => {
+    const f = join(LAB, 'marks.jsonl')
+    const out = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).name).filter((n) => n.startsWith('switch jit_daemon')) : []
+    fs.rmSync(f, { force: true })
+    return out
+  }
+  process.env.ORCA_LAB_MARKS = join(LAB, 'marks.jsonl')
   for (const [name, damage] of Object.entries(bad)) {
     const b = new Orca(newProfile('bun'))
-    await check(`installed file ${name}: Node on both starts`, async () => {
+    await check(`installed file ${name}: Node on every start, told apart`, async () => {
       fs.rmSync(RUNTIME, { force: true })
-      damage()
+      damage(b)
+      switches()
       const a = await go(b, 'node')
-      const first = markers(b)
+      const r = { first: a.total, firstSwitch: switches() }
       if (name !== 'missing') {
-        await until('copy refused', () => /next daemon not ready after/.test(b.log), 90000)
+        await until('copy refused', () => /copy is unusable: (.*)/.exec(b.log), 90000)
+        r.why = /copy is unusable: (.*)/.exec(b.log)[1].slice(0, 200)
+        await sleep(1000)
       }
+      r.left = running()
+      r.files = fs.existsSync(join(versionDir(b), 'bun-aot')) ? fs.readdirSync(join(versionDir(b), 'bun-aot')) : []
       await stop(b)
+      switches()
       const c = await go(b, 'node')
-      const r = { first: a.total, firstMarkers: first, second: c.total, markers: markers(b) }
+      r.second = c.total
+      r.secondSwitch = switches()
+      r.markers = markers(b)
+      await sleep(25000)
+      r.triedAgain = /next daemon|unusable/.test(b.log)
       await stop(b)
-      need(![...first, ...r.markers].some((m) => /windows-daemon/.test(m)), j(r))
+      say('BROKEN', name, j(r, 3000))
+      const want = name === 'missing' ? 'no_binary' : 'copy_unusable'
+      need(r.secondSwitch.includes(`switch jit_daemon ${want}`), 'second start says something else')
+      need(name === 'missing' || r.firstSwitch.includes('switch jit_daemon copy_not_ready'), 'first start says something else')
+      need(!r.triedAgain && !r.left.length && !r.markers.some((m) => /windows-daemon/.test(m)), 'tried again, left a process or a marker')
+      if (name === 'exits at once') {
+        fs.copyFileSync(saved, RUNTIME)
+        await go(b, 'node')
+        await ready(b)
+        await stop(b)
+        await go(b, 'bun')
+        await stop(b)
+        r.repairedInstallGetsBun = true
+      }
       return r
     })
-    say(name, j(lines(b), 2000))
+    say(name, j(lines(b), 2500))
+    if (name.startsWith('Defender')) {
+      say('THREATS', L.ps('Get-MpThreatDetection | select InitialDetectionTime,ActionSuccess,Resources | ConvertTo-Json -Compress').slice(0, 1500))
+    }
     b.destroy()
     await sleep(1500)
     fs.copyFileSync(saved, RUNTIME)
+  }
+  for (const how of ['quits', 'is killed']) {
+    const b = new Orca(newProfile('bun'))
+    await check(`app ${how} while the trial run hangs: no process stays`, async () => {
+      fs.copyFileSync(build('hangs', 'System.Threading.Thread.Sleep(600000); return 0;'), RUNTIME)
+      await go(b, 'node')
+      const during = await until('trial run', () => running()[0], 60000, 100)
+      const t = Date.now()
+      if (how === 'quits') {
+        need(!(await b.quit()).forced, 'quit was held up')
+      } else {
+        kill(b.main)
+      }
+      const ms = Date.now() - t
+      await sleep(2000)
+      need(!running().length, `left ${j(running())}`)
+      return { during, ms }
+    })
+    b.destroy()
+    await sleep(1500)
+    fs.copyFileSync(saved, RUNTIME)
+  }
+}
+/** Only the two Defender-off arms that missed, with a round count fixed in the pass rule. */
+const repeat = async () => {
+  const os = { node: new Orca(newProfile('node')), bun: new Orca(newProfile('bun')) }
+  for (const o of Object.values(os)) {
+    await go(o, 'node')
+    await sleep(25000)
+    await stop(o)
+  }
+  const one = async (arm, name, kind) => {
+    const r = await go(os[arm], kind)
+    add(`${name} | launch to prompt | ${arm}`, r.total)
+    add(`${name} | asked to prompt | ${arm}`, r.t.promptMs)
+  }
+  for (let i = 0; i < 40; i++) {
+    for (const arm of i % 2 ? ['bun', 'node'] : ['node', 'bun']) {
+      const o = os[arm]
+      await check(`${arm} round ${i}`, async () => {
+        await one(arm, '3 existing profile', arm)
+        await stop(o)
+        await clearVersion(o)
+        await one(arm, '4 after an update', 'node')
+        if (arm === 'bun') {
+          await ready(o)
+        } else {
+          await sleep(20000)
+        }
+        await stop(o)
+      })
+    }
+  }
+  for (const [k, v] of Object.entries(out).toSorted()) {
+    say('NUM', k, j(stat(v)), j(v, 3000))
+  }
+  for (const name of ['3 existing profile', '4 after an update']) {
+    for (const what of ['launch to prompt', 'asked to prompt']) {
+      await check(`RULE ${name}, ${what}`, () => {
+        const n = stat(out[`${name} | ${what} | node`]), b = stat(out[`${name} | ${what} | bun`])
+        need(n.n === 40 && b.n === 40, `samples ${n.n} and ${b.n}`)
+        need(b.p50 <= n.p50 + Math.max(100, n.p50 * 0.03), `node ${n.p50} bun ${b.p50}`)
+        return { node: n.p50, bun: b.p50 }
+      })
+    }
   }
 }
 const update = async () => {
@@ -343,7 +461,7 @@ if (which !== 'update') {
   need(r.exit === 0 && r.version === VERSION, j(r))
   say('installed', j(r), 'runtime bytes', fs.statSync(RUNTIME).size)
 }
-await check(`${which} ran to its end`, () => ({ speed, faults, update })[which]())
+await check(`${which} ran to its end`, () => ({ speed, faults, update, repeat })[which]())
 await check('no visible window', () => {
   const shown = w.events().filter((e) => e.visible && e.w > 0 && e.h > 0 && /orca|ConsoleWindowClass|CASCADIA/i.test(`${e.class} ${e.chain}`))
   say('installer windows', j(shown.filter((e) => /^verifying installer/.test(e.title))))

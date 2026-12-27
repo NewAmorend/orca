@@ -1,7 +1,7 @@
 name: scratch win first start proof
 on:
   push:
-    branches: [nwparker/scratch-win-first-start-proof]
+    branches: [nwparker/scratch-win-first-start-retest]
 permissions:
   contents: read
 env:
@@ -60,13 +60,13 @@ jobs:
     needs: build
     name: ${{ matrix.case }} defender ${{ matrix.defender }}
     runs-on: windows-2025
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         include:
           - { case: speed, defender: 'on' }
-          - { case: speed, defender: 'off' }
+          - { case: repeat, defender: 'off' }
           - { case: faults, defender: 'on' }
     steps:
       - uses: actions/checkout@v6

@@ -1,3 +1,4 @@
+import { labMark } from '#shared/lab/lab-mark'
 import { performance } from 'node:perf_hooks'
 import type { BunAotRolloutEnrollment } from '#shared/runtime/bun-aot-rollout-policy'
 import type { BunAotHelperSwitchState } from '#shared/telemetry/schemas/telemetry-bun-aot-event-schemas'
@@ -79,6 +80,7 @@ export function setBunAotHelperSwitch(
   state: BunAotHelperSwitchState
 ): void {
   helperSwitches.set(role, state)
+  labMark(`switch ${role} ${state}`)
 }
 
 function enrollmentForRole(role: BunAotHealthRole): BunAotRolloutEnrollment | undefined {

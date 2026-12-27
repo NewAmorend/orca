@@ -16,3 +16,12 @@ Second round, also written before its results. The first round missed the rule i
 with Defender on. The app now runs the new copy once in the background before it records it. The rule is
 unchanged. Added: with Defender on, '5 scan results cleared' (stands in for a restart) must meet the same rule.
 A broken installed file is now never started as a daemon: Node each time and no daemon failure marker.
+
+Third round, written before its results.
+repeat (Defender off): 'existing profile' and 'after an update', same rule. 40 rounds per side, fixed from the
+  first round: its ranges give a spread of about 160 ms (Node) and 55 ms (Bun) for asked->prompt, so 40 rounds put
+  the error of the difference between two medians at about 35-45 ms, well under the 100 ms limit. All 40 samples
+  on both sides are required.
+broken files: Node on every start, switch says copy_not_ready first and copy_unusable from the second start on
+  (no_binary for a missing file), no second try for the same installed file, no process left behind, also when the
+  app quits or is killed during a hanging trial run. A repaired installed file gets Bun again.
