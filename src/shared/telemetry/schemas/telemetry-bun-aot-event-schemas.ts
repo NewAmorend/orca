@@ -9,7 +9,8 @@ export const BUN_AOT_HELPER_SWITCH_STATES = [
   'breaker',
   'opted_out',
   'not_in_rollout',
-  'no_binary'
+  'no_binary',
+  'copy_not_ready'
 ] as const
 export type BunAotHelperSwitchState = (typeof BUN_AOT_HELPER_SWITCH_STATES)[number]
 
