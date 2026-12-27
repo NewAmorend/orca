@@ -50,9 +50,14 @@ async function mustRun(what: string) {
   }
 }
 /** Leaves everything alone and proves the distro stayed stopped. */
-async function quiet(ms: number, wanted = 'Stopped') {
+async function quiet(ms: number, wanted = 'Stopped', nudge?: () => Promise<unknown>) {
   const t = Date.now()
-  await sleep(ms)
+  for (let i = 0; i < 4; i++) {
+    await sleep(ms / 4)
+    if (nudge && i < 3) {
+      await nudge()
+    }
+  }
   const rows = await asks(t),
     s = since(t)
   return {
@@ -285,6 +290,8 @@ const STEPS: Record<string, () => Promise<Loose>> = {
   /** Situation 6, a key. */
   idleThenKey: () => idle('key'),
   idleThenReveal: () => idle('reveal'),
+  /** Nobody asks: the network returns and the computer resumes, which makes parked panes retry by themselves. */
+  idleNudgedThenKey: () => idle('key', nudge),
   idleThenReconnect: () => idle('reconnect'),
   /** Situation 7 with a distro that somebody terminated. */
   async activateWhileStopped() {
@@ -318,8 +325,22 @@ const liveTerminals = async (): Promise<number> =>
     },
     [env, work] as const
   )
-async function idle(by: 'key' | 'reveal' | 'reconnect') {
+/** What the app gets when the network returns and when the computer wakes up; its pane then retries on its own. */
+const nudge = async () => {
+  // Not page.evaluate: Playwright marks that as a user gesture, which Orca reads as "a person asked".
+  await client.app.evaluate(async ({ powerMonitor, BrowserWindow }) => {
+    powerMonitor.emit('resume')
+    for (const w of BrowserWindow.getAllWindows()) {
+      await w.webContents.executeJavaScript("void window.dispatchEvent(new Event('online'))", false)
+    }
+  })
+}
+async function idle(by: 'key' | 'reveal' | 'reconnect', nudged?: () => Promise<unknown>) {
   await mustRun('idle')
+  await sleep(6000)
+  if (await page.evaluate(() => navigator.userActivation.isActive)) {
+    throw new Error('the driver itself counts as a person')
+  }
   const r = await Rec.inNextShell(`idle-${by}`)
   if (by === 'reveal') {
     await openWorkspace(other, false)
@@ -328,7 +349,7 @@ async function idle(by: 'key' | 'reveal' | 'reconnect') {
   await sleepOnHost()
   await until('asleep', async () => !(await liveTerminals()), 40_000, 500)
   const tookSec = await idleStop()
-  const q = await quiet(QUIET),
+  const q = await quiet(QUIET, 'Stopped', nudged),
     shown = await seen()
   if (!q.stayed) {
     return { ok: false, tookSec, quiet: q, shown }

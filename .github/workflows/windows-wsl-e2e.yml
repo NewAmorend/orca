@@ -89,6 +89,9 @@ jobs:
           VITE_EXPOSE_STORE=true pnpm exec electron-vite build --mode e2e
           rm -rf out/orcad-template; cp -r "$RUNNER_TEMP/orcad-template" out/orcad-template
           node tests/e2e/relayed-wsl-trial/clients.mjs .
+          # Playwright marks every evaluate as a user gesture, which Orca reads as "a person asked": only real keys and clicks may count.
+          F=node_modules/playwright-core/lib/coreBundle.js
+          sed -i 's/userGesture: true/userGesture: false/' "$F"; [ "$(grep -c 'userGesture: false' "$F")" -ge 4 ]
       - name: Trial
         shell: bash
         env:

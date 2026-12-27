@@ -2,7 +2,7 @@
 # rec <name>: every byte that reaches this terminal goes to ~/rec/<name>.log, synced, so a killed VM keeps it.
 import os, sys, tty, termios, signal, time
 name = sys.argv[1]; d = os.path.expanduser('~/rec'); f = lambda x: os.path.join(d, name + '.' + x)
-old = termios.tcgetattr(0); tty.setraw(0)
+old = termios.tcgetattr(0); tty.setraw(0, termios.TCSANOW)  # not the default, which throws away keys already waiting
 log = os.open(f('log'), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
 at = open(f('at'), 'a')
 def end(*_):
