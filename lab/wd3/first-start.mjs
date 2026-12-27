@@ -277,11 +277,14 @@ const update = async () => {
       }
       const before = o.daemon()
       need(before.kind === arm, j(before))
+      const hostsBefore = o.hosts().map((p) => p.pid)
       await o.quit()
       const r = L.install(process.env.SETUP_FIX, ['--updated', '/S'])
       need(r.exit === 0 && !r.blocked && r.version === VERSION && L.alive(before.pid), j(r))
       o.log = ''
       await o.open()
+      await sleep(3000)
+      say('HOSTS', arm, 'before', j(hostsBefore), 'still alive', j(hostsBefore.filter(L.alive)), 'now', j(o.hosts().map((p) => p.pid)), 'old daemon alive', L.alive(before.pid))
       const next = []
       for (const t of ts) {
         next.push(await o.find(t))
