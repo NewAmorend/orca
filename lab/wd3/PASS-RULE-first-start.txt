@@ -1,0 +1,13 @@
+Written before any result.
+speed (Defender on and off, windows-2025, 10 rounds, arms alternate, a terminal is asked for as soon as the app answers):
+  Bun-switch median <= Node median + max(100 ms, 3%), for launch->prompt AND asked->prompt, in each of:
+    new profile; first start on a new copy; existing profile; after an update (no copy of this version).
+  The daemon must really be Node in 'new profile' and 'after an update', and really Bun in the other two.
+  During the background copy: status.get p95 <= Node p95 + 20 ms, and its worst answer <= Node's worst + 150 ms.
+faults: with the copy missing, truncated, changed inside with the same size and time, swapped for another program,
+  or its record missing, garbled or pointing elsewhere: this daemon is Node, no failure marker, the copy is then
+  byte-equal to the installed file, the next daemon is Bun. A broken installed file: Node each time.
+  App killed mid-copy: nothing left over after the next start, and the copy still gets made.
+update: from published 1.4.324 on Bun and on Node with live terminals: same shells answer, no failure marker, the
+  next daemon is Bun.
+No visible window in any job.

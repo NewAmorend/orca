@@ -1,0 +1,104 @@
+name: scratch win first start proof
+on:
+  push:
+    branches: [nwparker/scratch-win-first-start-proof]
+permissions:
+  contents: read
+env:
+  ORCA_BACKGROUND_LAUNCH: '1'
+  ORCA_TELEMETRY_DISABLED: '1'
+  DO_NOT_TRACK: '1'
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-windows-package-rust
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          persist-native-cache: 'false'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+      - name: Version above the published one
+        shell: bash
+        run: node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='1.4.325';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n')"
+      - uses: ./.github/actions/build-bun-aot-runtime-asset
+      - name: Build desktop inputs
+        shell: bash
+        run: |
+          node config/scripts/native-build/node-addons/ensure-native-runtime.mjs --runtime=electron
+          node config/scripts/cli-build/build-cli.mjs
+          pnpm run prepare:cli-output
+          node config/scripts/development/launch/run-electron-vite-targets-in-parallel.mjs
+          pnpm run build:web-from-renderer
+      - uses: ./.github/actions/install-mobile-dependencies
+      - run: node config/scripts/build/mobile-web-app/build-mobile-web-app-bundle.mjs
+      - name: Build the real installer, unsigned
+        shell: bash
+        env:
+          ORCA_REUSE_PREPARED_NATIVE_RUNTIME: '1'
+          ELECTRON_BUILDER_COMPRESSION_LEVEL: '1'
+          ORCA_BUNDLED_BUN_AOT_RUNTIME: .build/bun-aot-runtime/orca-runtime-win32-x64.exe
+          ORCA_REQUIRE_BUNDLED_BUN_AOT_RUNTIME: '1'
+        run: pnpm exec electron-builder --config config/electron-builder.config.cjs --win --publish never
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: dist/orca-windows-setup.exe
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+  prove:
+    needs: build
+    name: ${{ matrix.case }} defender ${{ matrix.defender }}
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { case: speed, defender: 'on' }
+          - { case: speed, defender: 'off' }
+          - { case: faults, defender: 'on' }
+          - { case: update, defender: 'on' }
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: lab
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+          path: fix
+      - shell: powershell
+        run: ./lab/wd3/defender.ps1 -Mode ${{ matrix.defender }}
+      - name: Prepare
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /c/wd3/new /c/wd3/fix /c/wd3/tool
+          cp fix/orca-windows-setup.exe /c/wd3/fix/
+          gh release download v1.4.324 -R stablyai/orca -p orca-windows-setup.exe -D /c/wd3/new
+          echo "1d3471e78a89ebb2cb3aa6a0990fdc835322b3edb01a1ecf2ee6d1340eece095 */c/wd3/new/orca-windows-setup.exe" | sha256sum -c
+          echo 'SETUP_NEW=C:\wd3\new\orca-windows-setup.exe' >> "$GITHUB_ENV"
+          echo 'SETUP_FIX=C:\wd3\fix\orca-windows-setup.exe' >> "$GITHUB_ENV"
+          cp lab/wd3/* /c/wd3/tool/
+          cd /c/wd3/tool && npm init -y >/dev/null && npm install --no-audit --no-fund playwright@1.66.1
+      - name: Test
+        shell: bash
+        working-directory: C:\wd3\tool
+        run: node first-start.mjs ${{ matrix.case }}
