@@ -15,6 +15,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          sparse-checkout: |
+            package.json
+            .github/orca-94677-fragment-smoke.cjs
+            src/main/ipc/shell/shell.ts
+            src/shared/file-links/html-file-url.ts
+            src/shared/file-links/file-uri-path.ts
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
@@ -26,10 +33,13 @@ jobs:
           if (-not $version) { throw 'Missing pinned Electron version' }
           npm install --no-audit --no-fund --no-save --no-package-lock --prefix "$env:RUNNER_TEMP/orca-electron" "electron@$version"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node "$env:RUNNER_TEMP/orca-electron/node_modules/electron/install.js"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "$env:RUNNER_TEMP/orca-electron/node_modules/electron/dist/electron.exe")) { throw 'Electron binary not installed' }
       - name: Native Windows default-browser smoke test
         shell: pwsh
         run: |
           $electron = "$env:RUNNER_TEMP/orca-electron/node_modules/electron/dist/electron.exe"
           $script = "$env:GITHUB_WORKSPACE/.github/orca-94677-fragment-smoke.cjs"
-          $process = Start-Process -FilePath $electron -ArgumentList ('"' + $script + '"') -NoNewWindow -Wait -PassThru
-          exit $process.ExitCode
+          node -e "const {spawn}=require('node:child_process'); const p=spawn(process.argv[1],[process.argv[2]],{stdio:'inherit'}); p.on('error',e=>{console.error(e);process.exitCode=1}); p.on('exit',code=>process.exitCode=code??1)" "$electron" "$script"
+          exit $LASTEXITCODE
