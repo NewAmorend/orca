@@ -19,6 +19,10 @@ jobs:
             package.json
             .github/orca-94677-fragment-smoke.cjs
             src/main/ipc/shell/shell.ts
+            src/main/external-editors/windows-gui-executable.ts
+            src/main/external-editors/external-editor-start.ts
+            src/main/external-editors/external-editor-launch.ts
+            src/shared/shell/launch/windows-batch-spawn.ts
             src/shared/file-links/html-file-url.ts
             src/shared/file-links/file-uri-path.ts
           sparse-checkout-cone-mode: false

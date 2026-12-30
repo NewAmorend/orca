@@ -1,95 +1,115 @@
 const { app, shell } = require('electron')
-const { readFileSync, mkdirSync, writeFileSync } = require('node:fs')
-const { resolve, join } = require('node:path')
+const { readFileSync, writeFileSync, mkdirSync } = require('node:fs')
+const { open } = require('node:fs/promises')
+const { join, resolve, win32 } = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { stripTypeScriptTypes } = require('node:module')
 const { runInNewContext } = require('node:vm')
-const { execFileSync } = require('node:child_process')
+const { spawn } = require('node:child_process')
 const { createServer } = require('node:http')
 const assert = require('node:assert/strict')
 
 async function main() {
-  assert.equal(process.platform, 'win32', 'Must run on native Windows')
-  console.log('OS:', process.platform, process.getSystemVersion(), 'Electron:', process.versions.electron)
+  assert.equal(process.platform, 'win32')
+  console.log('Native Windows:', process.getSystemVersion(), 'Electron:', process.versions.electron)
   const repo = process.env.GITHUB_WORKSPACE
-  const source = readFileSync(resolve(repo, 'src/main/ipc/shell/shell.ts'), 'utf8')
-  const start = source.indexOf('async function openWithSystemDefault(')
-  const end = source.indexOf('\nexport function registerShellHandlers', start)
-  assert.ok(start >= 0 && end > start, 'Could not locate candidate function')
-  const helpers = [
-    ['src/shared/file-links/html-file-url.ts', 'isHtmlFilePath'],
-    ['src/shared/file-links/file-uri-path.ts', 'escapeLiteralPercent']
-  ].map(([path, name]) => {
-    const ts = readFileSync(resolve(repo, path), 'utf8')
-    const start = ts.indexOf('export function ' + name + '(')
+  const read = p => readFileSync(resolve(repo, p), 'utf8')
+  function extract(p, name) {
+    const ts = read(p)
+    const start = ts.search(new RegExp('(?:async )?function '+name+'\\('))
     const end = ts.indexOf('\n}', start)
-    assert.ok(start >= 0 && end > start)
-    return ts.slice(start + 'export '.length, end + 2)
-  }).join('\n')
-  const dir = join(process.env.RUNNER_TEMP, 'orca-fragment-proof')
-  mkdirSync(dir, { recursive: true })
-  let file = join(dir, 'story#100%.html')
-  const token = 'ORCA_WIN_HASH_' + Date.now() + '_'
-  let observed = new Set()
-  const server = createServer((req, res) => {
-    const url = new URL(req.url, 'http://127.0.0.1')
-    if (url.pathname === '/observed' && url.searchParams.get('token') === token) {
-      observed.add(url.searchParams.get('hash'))
-      console.log('Browser callback location.hash:', JSON.stringify(url.searchParams.get('hash')))
-    }
-    res.writeHead(200, { 'Content-Type': 'text/plain' })
-    res.end('ok')
-  })
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolve)
-  })
-  try {
-    const endpoint = 'http://127.0.0.1:' + server.address().port + '/observed?token=' + token + '&hash='
-    const launched = []
-    const open = runInNewContext(stripTypeScriptTypes(helpers + '\n' + source.slice(start, end)) + '\nopenWithSystemDefault', {
-      resolveOwnedPathTarget: async () => ({ ok: true, path: file, isDirectory: false }),
-      inspectLinkedFile: async () => 'open',
-      pathToFileURL,
-      shell: { openExternal: async (url) => { launched.push(url); await shell.openExternal(url) } }
-    })
-    function ps(command) {
-      try { return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', timeout: 6000, windowsHide: true }).trim() } catch (error) { return 'PowerShell error: ' + error.message }
-    }
-    function showDiagnostic() {
-      console.log('Edge/Chrome windows:', ps('Get-Process msedge,chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.ProcessName + ": " + $_.MainWindowTitle }') || '(no visible browser window titles)')
-      console.log('Browser command lines matching our synthetic fixture:', ps('Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq "msedge.exe" -or $_.Name -eq "chrome.exe") -and $_.CommandLine -like "*orca-fragment-proof*" } | Select-Object -ExpandProperty CommandLine') || '(none)')
-      console.log('Observed page hashes:', JSON.stringify([...observed]))
-    }
-    const results = []
-    for (const [filename, hash] of [['plain.html', ''], ['plain.html', '#final/characters'], ['story#100%.html', '#final/settings?tab=4']]) {
-      file = join(dir, filename)
-      observed = new Set()
-      writeFileSync(file, '<!doctype html><meta charset=utf-8><title>Orca smoke test</title><script>function report(){document.title=' + JSON.stringify(token) + '+location.hash;new Image().src=' + JSON.stringify(endpoint) + '+encodeURIComponent(location.hash)};report();addEventListener("hashchange",report)</script><h1>Synthetic Orca file link</h1>')
-      const url = pathToFileURL(file).href + hash
-      const result = hash ? await open({}, file, 'local', false, undefined, hash) : (await shell.openExternal(url), 'opened')
-      console.log('CASE', filename, JSON.stringify(hash), 'Electron result:', result, 'URL:', url)
-      if (hash) assert.equal(launched.at(-1), url)
-      let evidence = ''
-      for (let i = 0; i < 15; i++) {
-        if (observed.has(hash)) { evidence = 'browser loopback callback'; break }
-        const titles = ps('Get-Process msedge,chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | Select-Object -ExpandProperty MainWindowTitle')
-        if (hash && titles.split(/\r?\n/).some(title => title.includes(token + hash))) {
-          evidence = 'browser window title set from location.hash'; break
-        }
-        if (!hash && titles.split(/\r?\n/).some(title => title.includes(token) && !title.includes(token+'#'))) {
-          evidence = 'browser window title set from location.hash'; break
-        }
-        await new Promise(resolve => setTimeout(resolve, 1000))
-      }
-      showDiagnostic()
-      console.log(evidence ? 'PASS browser rendered expected location.hash:' : 'INCONCLUSIVE/FAIL no browser-rendered evidence for:', JSON.stringify(hash), evidence)
-      results.push({ filename, hash, evidence })
-    }
-    console.log('RESULTS', JSON.stringify(results))
-    assert.ok(results.every(r => r.evidence), 'At least one case lacked actual browser-rendered evidence')
-  } finally {
-    server.close()
+    assert.ok(start >= 0 && end > start, 'Could not locate '+name)
+    return ts.slice(start, end+2)
   }
+  const gui = 'src/main/external-editors/windows-gui-executable.ts'
+  const launcher = 'src/main/external-editors/external-editor-launch.ts'
+  const sources = [
+    ['src/shared/file-links/html-file-url.ts','isHtmlFilePath'],
+    ['src/shared/file-links/file-uri-path.ts','escapeLiteralPercent'],
+    [gui,'isWindowsGuiExecutable'],
+    [gui,'showWindowsGuiExecutableWindow'],
+    ['src/shared/shell/launch/windows-batch-spawn.ts','isWindowsBatchScript'],
+    ['src/shared/shell/launch/windows-batch-spawn.ts','getSpawnArgsForWindows'],
+    ['src/main/external-editors/external-editor-start.ts','waitForEditorStart'],
+    [launcher,'startExternalEditorProcess'],
+    [launcher,'launchExternalEditor'],
+    ['src/main/ipc/shell/shell.ts','openHtmlFragmentInSystemBrowser'],
+    ['src/main/ipc/shell/shell.ts','openWithSystemDefault']
+  ].map(([p,n])=>extract(p,n))
+  for (const [p,n] of [[gui,'IMAGE_SUBSYSTEM_WINDOWS_GUI'],[gui,'HEADER_READ_BYTES'],['src/main/external-editors/external-editor-start.ts','POSIX_SHELL_REFUSAL_GRACE_MS']]) {
+    const line=read(p).split('\n').find(l=>l.startsWith('const '+n+' ='))
+    assert.ok(line,'Could not locate '+n);sources.unshift(line)
+  }
+  const dir=join(process.env.RUNNER_TEMP,'orca-fragment-proof')
+  mkdirSync(dir,{recursive:true})
+  const observed=[]
+  const server=createServer((req,res)=>{
+    const u=new URL(req.url,'http://127.0.0.1')
+    if(u.pathname==='/observed'){
+      const observation={id:u.searchParams.get('id'),hash:u.searchParams.get('hash'),href:u.searchParams.get('href')}
+      observed.push(observation);console.log('Browser-rendered observation:',JSON.stringify(observation))
+    }
+    res.writeHead(200,{'Content-Type':'text/plain'});res.end('ok')
+  })
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)})
+  const endpoint='http://127.0.0.1:'+server.address().port+'/observed?id='
+  const selected=await app.getApplicationInfoForProtocol('https://')
+  console.log('Electron HTTPS default handler:', selected.name, selected.path)
+  const spawned=[]
+  const env={
+    app,shell,process,win32,pathToFileURL,open,setTimeout,clearTimeout,Buffer,
+    resolveOwnedPathTarget:async (path)=>({ok:true,path,isDirectory:false}),
+    inspectLinkedFile:async()=> 'open',
+    spawn:(program,args,options)=>{spawned.push({program,args,options});return spawn(program,args,options)},
+    // The candidate must not fall back to a shell/batch or hide the GUI.
+    spawnProcess:()=>{throw new Error('Unexpected process-host shell/hidden launch')},
+  }
+  const candidate=runInNewContext(stripTypeScriptTypes(sources.join('\n'))+'\nopenWithSystemDefault',env)
+  function fixture(name,id){
+    const file=join(dir,name)
+    const base=endpoint+encodeURIComponent(id)+'&hash='
+    writeFileSync(file,'<!doctype html><meta charset=utf-8><title>Orca synthetic fixture</title><script>function report(){new Image().src='+JSON.stringify(base)+'+encodeURIComponent(location.hash)+"&href="+encodeURIComponent(location.href)};report();addEventListener("hashchange",report)</script><h1>Synthetic Orca file link</h1>')
+    return file
+  }
+  async function observe(id,uri,expectedHash,after){
+    for(let i=0;i<35;i++){
+      const item=observed.slice(after).find(x=>x.id===id)
+      if(item){
+        const actual=new URL(item.href)
+        const expected=new URL(uri)
+        assert.equal(actual.pathname,expected.pathname,'Browser loaded wrong file')
+        assert.equal(item.hash,expectedHash,'Browser loaded wrong hash (actual location.hash)')
+        console.log('PASS actual browser location.hash:',JSON.stringify(expectedHash),id)
+        return
+      }
+      await new Promise(r=>setTimeout(r,700))
+    }
+    throw new Error('No browser-side evidence for '+id+' '+expectedHash)
+  }
+  try {
+    // Same runner, same real browser: demonstrate the original Windows behavior.
+    const control=fixture('control.html','control')
+    const oldUri=pathToFileURL(control).href+'#final/characters'
+    let after=observed.length
+    await shell.openExternal(oldUri)
+    await observe('control',oldUri,'',after)
+    console.log('Confirmed old openExternal drops fragment')
+    const plain=fixture('plain.html','plain')
+    const special=fixture('story #100% & notes.html','special')
+    for(const [file,id,hash] of [[plain,'plain','#final/characters'],[special,'special','#final/characters'],[special,'special','#final/settings?tab=4&x=%25']]){
+      const uri=pathToFileURL(file).href+hash
+      after=observed.length
+      const result=await candidate({},file,'local',false,undefined,hash)
+      assert.equal(result,'opened','Candidate launcher declined or failed')
+      const launch=spawned.at(-1)
+      assert.equal(launch.program,selected.path)
+      assert.equal(launch.args.length,1)
+      assert.equal(launch.args[0],uri)
+      assert.equal(launch.options.shell??false,false)
+      console.log('Candidate handed off exact URL:',uri)
+      await observe(id,uri,hash,after)
+    }
+    console.log('PASS three production-code fragment cases with browser-rendered evidence')
+  } finally {server.close()}
 }
-app.whenReady().then(main).then(() => app.exit(0), error => { console.error(error); app.exit(1) })
+app.whenReady().then(main).then(()=>app.exit(0),error=>{console.error(error);app.exit(1)})
