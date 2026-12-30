@@ -1,0 +1,35 @@
+name: Orca 94677 Windows browser fragment smoke
+on:
+  push:
+    branches: [test/orca-94677-windows-smoke]
+permissions:
+  contents: read
+jobs:
+  browser-fragment:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ELECTRON_ENABLE_LOGGING: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install only the pinned Electron runtime
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).devDependencies.electron
+          if (-not $version) { throw 'Missing pinned Electron version' }
+          npm install --no-audit --no-fund --no-save --no-package-lock --prefix "$env:RUNNER_TEMP/orca-electron" "electron@$version"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native Windows default-browser smoke test
+        shell: pwsh
+        run: |
+          $electron = "$env:RUNNER_TEMP/orca-electron/node_modules/electron/dist/electron.exe"
+          $script = "$env:GITHUB_WORKSPACE/.github/orca-94677-fragment-smoke.cjs"
+          $process = Start-Process -FilePath $electron -ArgumentList ('"' + $script + '"') -NoNewWindow -Wait -PassThru
+          exit $process.ExitCode
